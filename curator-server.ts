@@ -572,6 +572,8 @@ export function startCuratorServer(
 			watchdog = setInterval(() => {
 				if (completed || !browserConnected) return;
 				if (Date.now() - lastHeartbeatAt <= STALE_THRESHOLD_MS) return;
+				// Don't cancel while a summary is being generated — the user is actively waiting
+				if (summarizeAbortController) return;
 				if (!markCompleted()) return;
 				setImmediate(() => callbacks.onCancel("stale"));
 			}, WATCHDOG_INTERVAL_MS);

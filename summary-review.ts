@@ -224,6 +224,8 @@ function getContentPartType(part: unknown): string {
 	return typeof value.type === "string" ? value.type : "unknown";
 }
 
+const SUMMARY_GENERATION_TIMEOUT_MS = 120000;
+
 export async function generateSummaryDraft(
 	results: QueryResultData[],
 	ctx: SummaryGenerationContext,
@@ -245,7 +247,12 @@ export async function generateSummaryDraft(
 		timestamp: Date.now(),
 	};
 
-	const response = await complete(model, { messages: [userMessage] }, { apiKey, headers, signal });
+	// Apply a default timeout so summary generation never blocks indefinitely
+	const effectiveSignal = signal
+		? AbortSignal.any([signal, AbortSignal.timeout(SUMMARY_GENERATION_TIMEOUT_MS)])
+		: AbortSignal.timeout(SUMMARY_GENERATION_TIMEOUT_MS);
+
+	const response = await complete(model, { messages: [userMessage] }, { apiKey, headers, signal: effectiveSignal });
 	if (response.stopReason === "aborted") {
 		throw new Error("Aborted");
 	}

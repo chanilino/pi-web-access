@@ -1047,7 +1047,10 @@ export default function (pi: ExtensionAPI) {
 			if (!pendingCurate) return;
 
 			if (pendingCurate.phase === "searching") {
-				pendingCurate.browserPromise = openCuratorBrowser(pendingCurate, false);
+				pendingCurate.browserPromise = openCuratorBrowser(pendingCurate, false).catch((err) => {
+					const message = err instanceof Error ? err.message : String(err);
+					console.error(`[pi-web-access] Curator browser error: ${message}`);
+				});
 				ctx.ui.notify("Opening curator — remaining searches will stream in", "info");
 				return;
 			}
@@ -1207,7 +1210,11 @@ export default function (pi: ExtensionAPI) {
 				const onAbort = () => closeCurator();
 				pendingCurate = pc;
 				signal?.addEventListener("abort", onAbort, { once: true });
-				pc.browserPromise = openCuratorBrowser(pc, false);
+				pc.browserPromise = openCuratorBrowser(pc, false).catch((err) => {
+					// Log but don't crash — searches continue even if curator UI fails
+					const message = err instanceof Error ? err.message : String(err);
+					console.error(`[pi-web-access] Curator browser error: ${message}`);
+				});
 
 				for (let qi = 0; qi < queryList.length; qi++) {
 					if (signal?.aborted || cancelled || searchAbort.signal.aborted) break;

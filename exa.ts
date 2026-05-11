@@ -366,51 +366,77 @@ function buildMcpQuery(query: string, options: ExaSearchOptions): string {
 	return parts.join(" ");
 }
 
+const EXA_MCP_MAX_RETRIES = 1;
+const EXA_MCP_RETRY_DELAY_MS = 2000;
+
+function isRetryableError(err: unknown): boolean {
+	const message = err instanceof Error ? err.message : String(err);
+	const lower = message.toLowerCase();
+	return lower.includes("fetch failed")
+		|| lower.includes("networkerror")
+		|| lower.includes("eai_")
+		|| lower.includes("etimedout")
+		|| lower.includes("econnreset")
+		|| lower.includes("econnrefused")
+		|| lower.includes("502")
+		|| lower.includes("503")
+		|| lower.includes("504");
+}
+
 async function searchWithExaMcp(query: string, options: ExaSearchOptions = {}): Promise<SearchResponse | null> {
 	const enrichedQuery = buildMcpQuery(query, options);
 	const activityId = activityMonitor.logStart({ type: "api", query: enrichedQuery });
 
-	try {
-		const text = await callExaMcp(
-			"web_search_exa",
-			{
-				query: enrichedQuery,
-				numResults: options.numResults ?? 5,
-				livecrawl: "fallback",
-				type: "auto",
-				contextMaxCharacters: options.includeContent ? 50000 : 3000,
-			},
-			options.signal,
-		);
-		const parsedResults = parseMcpResults(text);
-		activityMonitor.logComplete(activityId, 200);
+	const mcpArgs = {
+		query: enrichedQuery,
+		numResults: options.numResults ?? 5,
+		livecrawl: "fallback",
+		type: "auto",
+		contextMaxCharacters: options.includeContent ? 50000 : 3000,
+	};
 
-		if (!parsedResults) return null;
-
-		const response: SearchResponse = {
-			answer: buildAnswerFromMcpResults(parsedResults),
-			results: parsedResults.map((result, index) => ({
-				title: result.title || `Source ${index + 1}`,
-				url: result.url,
-				snippet: "",
-			})),
-		};
-
-		if (options.includeContent) {
-			const inlineContent = mapMcpInlineContent(parsedResults);
-			if (inlineContent.length > 0) response.inlineContent = inlineContent;
+	let lastError: Error | null = null;
+	for (let attempt = 0; attempt <= EXA_MCP_MAX_RETRIES; attempt++) {
+		if (attempt > 0) {
+			if (options.signal?.aborted) break;
+			await new Promise((resolve) => setTimeout(resolve, EXA_MCP_RETRY_DELAY_MS * attempt));
 		}
+		try {
+			const text = await callExaMcp("web_search_exa", mcpArgs, options.signal);
+			const parsedResults = parseMcpResults(text);
+			activityMonitor.logComplete(activityId, 200);
 
-		return response;
-	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		if (message.toLowerCase().includes("abort")) {
-			activityMonitor.logComplete(activityId, 0);
-		} else {
-			activityMonitor.logError(activityId, message);
+			if (!parsedResults) return null;
+
+			const response: SearchResponse = {
+				answer: buildAnswerFromMcpResults(parsedResults),
+				results: parsedResults.map((result, index) => ({
+					title: result.title || `Source ${index + 1}`,
+					url: result.url,
+					snippet: "",
+				})),
+			};
+
+			if (options.includeContent) {
+				const inlineContent = mapMcpInlineContent(parsedResults);
+				if (inlineContent.length > 0) response.inlineContent = inlineContent;
+			}
+
+			return response;
+		} catch (err) {
+			lastError = err instanceof Error ? err : new Error(String(err));
+			if (options.signal?.aborted) break;
+			if (!isRetryableError(err) || attempt >= EXA_MCP_MAX_RETRIES) break;
 		}
-		throw err;
 	}
+
+	const message = lastError?.message ?? "Exa MCP search failed";
+	if (message.toLowerCase().includes("abort")) {
+		activityMonitor.logComplete(activityId, 0);
+	} else {
+		activityMonitor.logError(activityId, message);
+	}
+	throw lastError ?? new Error(message);
 }
 
 export function isExaAvailable(): boolean {
